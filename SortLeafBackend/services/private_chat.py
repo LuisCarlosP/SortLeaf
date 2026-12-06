@@ -59,33 +59,34 @@ class PrivateChatService(ChatService):
         if not saved:
             raise HTTPException(409, "chat_changed")
 
-    def send_turn(self, session_id, prompt, question, material=None, activity=None, request_id=None, local_answer=None):
+    def send_turn(self, session_id, prompt, question, material=None, activity=None, request_id=None, local_answer=None, language=None):
         session = self._session(session_id)
         if request_id:
             rows = (self.db.table("chat_turns").select("answer").eq("conversation_id", session_id)
                     .eq("request_id", request_id).limit(1).execute().data)
             if rows:
                 return {"session_id": session_id, "response": rows[0]["answer"], "on_topic": True}
+        recorded_prompt = material.with_question(prompt) if material else prompt
         if local_answer:
-            self._commit(session, material, prompt, question, local_answer, activity, request_id)
+            self._commit(session, material, recorded_prompt, question, local_answer, activity, request_id)
             return {"session_id": session_id, "response": local_answer, "on_topic": True}
-        previous = MaterialContext(**session["material"]) if session["material"] else None
-        system = self._build_system_context(material or previous, session["language"])
+        current = material or (MaterialContext(**session["material"]) if session["material"] else None)
+        reply_language = language or session["language"]
+        system = self._build_system_context(reply_language)
         provider = self._get_provider()
         chat = provider.start_chat(system)
         turns = self._turns(session_id, 12)
         for turn in turns:
             chat.restore_turn(turn["prompt"], turn["answer"])
-        if material or (previous and not turns):
-            context = material or previous
-            prompt = f"Latest classification: {context.material_type}. {context.material_info}\n\n{prompt}"
         try:
-            answer = provider.send_message(chat, prompt)
+            answer = provider.send_message(chat, current.with_question(prompt) if current else prompt)
         except Exception as exc:
             raise HTTPException(503, "assistant_unavailable") from exc
         if not answer:
             raise HTTPException(503, "assistant_unavailable")
-        self._commit(session, material, prompt, question, answer, activity, request_id)
+        if current:
+            answer = current.check_photo_reply(answer, question, reply_language)
+        self._commit(session, material, recorded_prompt, question, answer, activity, request_id)
         return {"session_id": session_id, "response": answer, "on_topic": True}
 
     def send_message(self, session_id, message):

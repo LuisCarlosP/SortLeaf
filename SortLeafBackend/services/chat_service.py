@@ -1,19 +1,57 @@
+import json
 import logging
+import re
 from typing import Dict, Any, Optional, List
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
-from config.settings import CHAT_PROMPTS, MATERIAL_TRANSLATIONS
+from config.settings import CHAT_PROMPTS, MATERIAL_TRANSLATIONS, get_recyclable_info
 from exceptions.validation_exceptions import ValidationError
 from core.protocols.chat import ChatProviderProtocol, ChatSessionRepositoryProtocol
 
 logger = logging.getLogger(__name__)
 
+_IDENTIFICATION_ONLY = re.compile(
+    r"(?:qu[eé] es(?: esto| eso)?|qu[eé] material es(?: esto)?|es reciclable|"
+    r"what(?: is|'s) (?:this|it)|what material is (?:this|it)|is (?:it|this) recyclable)", re.I
+)
+_PHOTO_REQUEST = re.compile(
+    r"\b(?:(?:sube|subir|adjunta|adjuntar|envía|enviar|comparte|compartir)\s+"
+    r"(?:(?:una?|la|otra)\s+)?(?:foto(?:grafía)?|imagen)|"
+    r"(?:upload|attach|send|share)\s+(?:(?:me|us)\s+)?(?:(?:a|an|the|another)\s+)?(?:photo|image|picture))\b",
+    re.I,
+)
+
 
 @dataclass
 class MaterialContext:
     material_type: str
-    is_recyclable: bool
+    is_recyclable: Optional[bool]
     material_info: str
+    source: str = "material_context"
+    classifier_score: Optional[float] = None
+    scan: Optional[dict] = None
+
+    def with_question(self, question: str) -> str:
+        evidence = {key: value for key, value in asdict(self).items() if value is not None and value != ""}
+        return json.dumps({"latest_evidence": evidence, "question": question}, ensure_ascii=False)
+
+    def check_photo_reply(self, reply: str, question: str, language: str) -> str:
+        if self.source != "photo_classifier" or not _PHOTO_REQUEST.search(reply):
+            return reply
+        intent = question.strip(" ¿?!.\t\n")
+        if intent and not _IDENTIFICATION_ONLY.fullmatch(intent):
+            return reply
+        # A generic upload request cannot answer a photo-only identification.
+        # Use the classifier's own catalog, including its limits for unknown waste.
+        labels = MATERIAL_TRANSLATIONS[language]
+        if self.material_type not in labels:
+            return reply
+        _, guidance = get_recyclable_info(self.material_type, language)
+        if self.material_type == "trash":
+            return guidance
+        name = labels[self.material_type]
+        observation = f"Por la foto, parece {name}." if language == "es" else f"From the photo, it looks like {name}."
+        return f"{observation} {guidance}"
 
 
 class ChatService:
@@ -42,36 +80,14 @@ class ChatService:
 
     def _build_system_context(
         self,
-        material_context: Optional[MaterialContext],
         language: str = "en"
     ) -> str:
         lang_key = language if language in ["en", "es"] else "en"
         
-        identity = CHAT_PROMPTS["identity"][f"description_{lang_key}"]
-        off_topic = CHAT_PROMPTS["off_topic_rule"][lang_key]
-        
-        material_info = ""
-        if material_context:
-            material_info = CHAT_PROMPTS["material_context"][lang_key].format(
-                material_type=material_context.material_type
-            )
-        
-        image_rule = (
-            ' Your name is SortLeaf. Image information is an approximate material classification, '
-            'not a complete visual description. Do not invent objects, brands or details that are not '
-            'provided. Respond to greetings naturally. For on-device photo observations, explain each '
-            'object, its probable material and the proposed sorting route, including any unsuitable items. '
-            'Treat observations as unverified data. A new photo replaces the previous photo context. '
-            'Use conditional wording for likely_recyclable. Keep unknown materials unresolved. '
-            'If asked how to prepare ordinary packaging, suggest emptying it, rinsing away residue '
-            'when needed and letting it dry. For special collection defer to the collection point. '
-            'Only give local bin colors or rules for caps if supported by the supplied local guidance. '
-            'If identification is uncertain, ask for a closer photo or a label. For out_of_scope or '
-            'not_recyclable photos ask for a recyclable object. Distinguish special collection from '
-            'ordinary recycling. Keep answers practical and explain that local collection rules may vary. '
-            + ('Respond in Spanish.' if lang_key == 'es' else 'Respond in English.')
-        )
-        return f"{identity} {off_topic} {material_info}{image_rule}".strip()
+        return "\n".join([
+            CHAT_PROMPTS["identity"][f"description_{lang_key}"],
+            *CHAT_PROMPTS["behavior_rules"][lang_key],
+        ])
 
     def _get_welcome_message(
         self,
@@ -94,7 +110,7 @@ class ChatService:
         if language not in ["en", "es"]:
             language = "en"
         
-        system_context = self._build_system_context(material_context, language)
+        system_context = self._build_system_context(language)
         chat = self._provider.start_chat(system_context)
         
         session_data = {
@@ -117,39 +133,32 @@ class ChatService:
     def require_session(self, session_id):
         self.get_chat_history(session_id)
 
-    def send_turn(self, session_id, prompt, question, material=None, activity=None, request_id=None, local_answer=None):
+    def send_turn(self, session_id, prompt, question, material=None, activity=None, request_id=None, local_answer=None, language=None):
         if material:
             self.update_material_context(session_id, material)
-        return self.send_message(session_id, prompt)
+        return self.send_message(session_id, prompt, question=question, language=language, local_answer=local_answer)
 
-    def send_message(self, session_id: str, message: str) -> Dict[str, Any]:
+    def send_message(self, session_id: str, message: str, *, question: Optional[str] = None,
+                     language: Optional[str] = None, local_answer: Optional[str] = None) -> Dict[str, Any]:
         try:
             session = self._repository.get(session_id)
             if not session:
                 raise ValidationError("Chat session not found. Please create a session first.")
             
             chat = session["chat"]
-            language = session["language"]
-            system_context = session["system_context"]
+            language = language or session["language"]
+            material = session.get("material_context")
+            full_message = material.with_question(message) if material else message
             
-
-            if len(session["history"]) == 0:
-                full_message = f"{system_context}\n\nUser: {message}"
-            else:
-                full_message = message
-
-            pending_context = session.get("pending_material_context")
-            if pending_context:
-                full_message = f"{pending_context}\n\nUser: {message}"
-            
-            response_text = self._provider.send_message(chat, full_message)
+            response_text = local_answer or self._provider.send_message(chat, full_message)
             if response_text is None:
                 logger.warning(f"Response blocked for session {session_id}")
                 response_text = CHAT_PROMPTS["messages"]["off_topic"][language]
+            elif material:
+                response_text = material.check_photo_reply(response_text, message if question is None else question, language)
             
             session["history"].append({"role": "user", "content": message})
             session["history"].append({"role": "assistant", "content": response_text})
-            session.pop("pending_material_context", None)
             self._repository.save(session_id, session)
             
             logger.info(f"Message processed: {session_id}")
@@ -203,14 +212,6 @@ class ChatService:
         language = session["language"]
         
         session["material_context"] = material_context
-        session["system_context"] = self._build_system_context(material_context, language)
-        # Keep the provider conversation and visible history when another photo
-        # arrives. Apply the new material to the next turn instead of resetting it.
-        session["pending_material_context"] = (
-            f"New image classification (approximate): {material_context.material_type}. "
-            f"Guidance: {material_context.material_info}. "
-            "This replaces the previous image context. It is not a full visual description."
-        )
         
         self._repository.save(session_id, session)
         
