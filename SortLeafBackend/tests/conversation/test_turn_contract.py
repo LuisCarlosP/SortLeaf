@@ -34,7 +34,7 @@ class FakeProvider:
 
 class FakePrediction:
     async def predict_image(self, data, filename, language):
-        return {"class": "plastic", "confidence": 94.5, "is_recyclable": True,
+        return {"class": "plastic", "confidence": 0.945, "is_recyclable": True,
                 "message": "Consulta la recogida local", "language": language}
 
 
@@ -83,6 +83,11 @@ def test_photo_only_gets_a_question(context):
     assert response.status_code == 200
     session = repository.get(response.json()["session_id"])
     assert "What material" in session["history"][0]["content"]
+    observed = json.loads(session["chat"]["turns"][0])
+    assert observed["latest_evidence"] == {
+        "source": "photo_classifier", "material_type": "plastic", "classifier_score": 0.945,
+        "is_recyclable": True, "material_info": "Consulta la recogida local",
+    }
 
 
 @pytest.mark.parametrize("data", [{}, {"message": "   "}, {"message": "x" * 1001}, {"message": "hi", "language": "fr"}])
@@ -94,6 +99,21 @@ def test_expired_session_is_explicit(context):
     response = context[0].post("/chat/turn", data={"message": "Hola", "session_id": "missing"})
     assert response.status_code == 404
     assert response.json()["detail"] == "session_expired"
+
+
+@pytest.mark.parametrize("question,language,bad_reply,material", [
+    ("Que es esto", "es", "¿Podrías subir una foto del objeto o describirlo?", "plástico"),
+    ("", "en", "Could you upload an image or describe the item?", "plastic"),
+])
+def test_if_model_asks_for_the_supplied_photo_return_the_material(context, question, language, bad_reply, material):
+    client, _, _, provider = context
+    with patch.object(provider, "send_message", return_value=bad_reply):
+        response = client.post("/chat/turn", data={"message": question, "language": language}, files=photo())
+        assert response.status_code == 200
+        answer = response.json()["response"]
+        assert material in answer and answer != bad_reply
+        text_only = client.post("/chat/turn", data={"message": "What is this?"})
+        assert text_only.json()["response"] == bad_reply
 
 
 def test_invalid_image_is_rejected(context):
@@ -136,7 +156,10 @@ def test_online_session_receives_only_scan_data_and_keeps_it_for_follow_up(conte
     assert second.status_code == 200
     turns = repository.get(session)["chat"]["turns"]
     assert all(word in turns[0] for word in ("bottle", "glass", "battery", "special_collection"))
-    assert turns[1] == "¿Dónde llevo la batería?"
+    follow_up = json.loads(turns[1])
+    assert follow_up["question"] == "¿Dónde llevo la batería?"
+    assert follow_up["latest_evidence"]["scan"] == scan
+    assert "is_recyclable" not in follow_up["latest_evidence"]
 
 
 @pytest.mark.parametrize("scan", [

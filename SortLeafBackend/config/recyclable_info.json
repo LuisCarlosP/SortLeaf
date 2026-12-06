@@ -2,15 +2,15 @@
   "cardboard": {
     "recyclable": true,
     "info": {
-      "en": "Cardboard is recyclable and should be placed in the blue container.",
-      "es": "El cartón es reciclable y debe colocarse en el contenedor azul."
+      "en": "Keep cardboard clean and dry. Flatten boxes if your collection point accepts cardboard.",
+      "es": "Mantén el cartón limpio y seco. Aplana las cajas si tu punto de recogida acepta cartón."
     }
   },
   "glass": {
     "recyclable": true,
     "info": {
-      "en": "Glass is recyclable, but it must be clean and without caps.",
-      "es": "El vidrio es reciclable, pero debe estar limpio y sin tapas."
+      "en": "Check whether the collection point accepts this type of glass. For empty bottles and jars, follow its instructions for lids.",
+      "es": "Comprueba si el punto de recogida acepta ese tipo de vidrio. Para botellas y frascos vacíos, sigue sus indicaciones sobre las tapas."
     }
   },
   "metal": {
@@ -30,15 +30,15 @@
   "plastic": {
     "recyclable": true,
     "info": {
-      "en": "Plastic is recyclable, but some types require separation.",
-      "es": "El plástico es reciclable, pero algunos tipos requieren separación."
+      "en": "Check whether your collection point accepts this type of plastic item. For ordinary packaging that it accepts, empty it and remove any residue.",
+      "es": "Comprueba si tu punto de recogida acepta ese tipo de objeto de plástico. Si admite el envase y es de uso ordinario, vacíalo y quita los restos."
     }
   },
   "trash": {
     "recyclable": false,
     "info": {
-      "en": "This material is not recyclable and should go to regular trash.",
-      "es": "Este material no es reciclable y debe ir a la basura común."
+      "en": "No ordinary recyclable material was identified. Check the item before disposal: some items need special collection.",
+      "es": "No se identificó un material de reciclaje ordinario. Comprueba el tipo de objeto antes de desecharlo; algunos requieren recogida especial."
     }
   }
 }

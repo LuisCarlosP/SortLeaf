@@ -101,7 +101,8 @@ async def send_conversation_turn(
             file_validator.validate(file_bytes, file.content_type)
             prediction = await prediction_service.predict_image(file_bytes, file.filename, language)
             material_context = MaterialContext(
-                prediction["class"], prediction["is_recyclable"], prediction["message"]
+                prediction["class"], prediction["is_recyclable"], prediction["message"],
+                source="photo_classifier", classifier_score=prediction["confidence"],
             )
         except FileSizeExceededError as exc:
             raise HTTPException(status_code=413, detail=str(exc))
@@ -115,18 +116,12 @@ async def send_conversation_turn(
 
     if session_id is None:
         session_id = str(new_chat_id or uuid.uuid4())
-        await run_in_threadpool(chat_svc.create_chat_session, session_id, material_context, language)
-        # Created with the current material.
-        material_context = None
+        await run_in_threadpool(chat_svc.create_chat_session, session_id, None, language)
 
     prompt = message or (
         "¿Qué material es y cómo puedo separarlo?" if language == "es"
         else "What material is this and how can I sort it?"
     )
-    if scan is not None:
-        # Only allowlisted, bounded observations enter the user turn. The provider keeps it
-        # in this conversation's history, including when the next question is text-only.
-        prompt = f"Latest on-device photo observations: {scan.model_dump_json()}\n\nUser: {prompt}"
     activity = None
     if prediction:
         activity = {"materials": [prediction["class"]], "confidence": prediction["confidence"],
@@ -135,8 +130,10 @@ async def send_conversation_turn(
         activity = {"materials": list(dict.fromkeys(item.material for item in scan.items))}
     local_answer = None
     if scan:
-        material_context = MaterialContext(", ".join(dict.fromkeys(i.material for i in scan.items)) or "unknown",
-                                           False, "Use the latest on-device observations and their sorting routes.")
+        material_context = MaterialContext(
+            ", ".join(dict.fromkeys(i.material for i in scan.items)) or "unknown",
+            None, "", source="local_photo_scan", scan=scan.model_dump(),
+        )
         if observation_only:
             decisions = {
                 "out_of_scope": ("No se distingue un residuo. Intenta con un objeto reciclable en primer plano.",
@@ -148,7 +145,7 @@ async def send_conversation_turn(
             }
             local_answer = decisions[scan.outcome][language == "en"]
     result = await run_in_threadpool(chat_svc.send_turn, session_id, prompt, message, material_context, activity,
-                                     str(request_id) if request_id else None, local_answer)
+                                     str(request_id) if request_id else None, local_answer, language)
     if result.get("error"):
         raise HTTPException(status_code=503, detail="assistant_unavailable")
     return {**result, "prediction": prediction}
